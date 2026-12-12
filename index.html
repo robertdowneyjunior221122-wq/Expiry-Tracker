@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ShelfDate: expiry tracking</title>
+<meta name="claude:search" content="A retail product expiry tracking prototype with employee and manager views. Staff scan barcodes, record batches and clear expiring stock; managers see section status, overdue checks, an expiry timeline, audit logs and settings.">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;800&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#14202e;--mut:#56667a;--line:#cfd7e0;--pri:#1c4fd6;--red:#c4161c;--amb:#ffb000;--grn:#11783f;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f1720;--card:#1a2533;--ink:#eef3f8;--mut:#a3b3c6;--line:#33445a;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0f1720;--card:#1a2533;--ink:#eef3f8;--mut:#a3b3c6;--line:#33445a;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 Barlow,system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:12px 14px 110px}h1,h2{margin:8px 0;font-weight:800}h2{font-size:20px}
+button,input,select,textarea{font:inherit;min-height:48px;border-radius:8px;border:2px solid var(--line);background:var(--card);color:var(--ink);padding:8px 12px}
+input,select,textarea{width:100%;margin:4px 0}button{font-weight:600;cursor:pointer}
+.p{background:var(--pri);border-color:var(--pri);color:#fff}
+.card{background:var(--card);border-radius:10px;padding:12px;margin:8px 0;border-left:8px solid var(--line)}
+.r{border-left-color:var(--red)}.a{border-left-color:var(--amb)}.g{border-left-color:var(--grn)}
+.tag{display:inline-block;padding:1px 8px;border-radius:4px;font-weight:800;color:#fff;background:var(--grn)}
+.tag.r{background:var(--red)}.tag.a{background:var(--amb);color:#14202e}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>*{flex:1}.row>.tag{flex:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px}
+nav{display:flex;gap:6px;overflow-x:auto;margin:8px 0}nav button{white-space:nowrap}nav .on{background:var(--ink);color:var(--bg)}
+small{color:var(--mut)}progress{width:100%;height:18px;accent-color:var(--grn)}
+.fab{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:440px;margin:auto;min-height:68px;font-size:22px;box-shadow:0 4px 16px #0006}
+#modal{position:fixed;inset:0;background:#000a;display:none;align-items:flex-end;justify-content:center;z-index:5}
+#modal>div{background:var(--bg);width:100%;max-width:520px;max-height:90%;overflow:auto;padding:16px;border-radius:16px 16px 0 0}
+</style></head><body><main id="app"></main><div id="modal"><div id="box"></div></div>
+<script>
+const $=s=>document.querySelector(s),V=s=>$(s).value.trim();
+const E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const day=(n=0)=>{const d=new Date();d.setDate(d.getDate()+n);return d.toLocaleDateString('en-CA')};
+const left=d=>Math.round((new Date(d)-new Date(day()))/864e5);
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+function seed(){
+ const sections=[{id:'s1',name:'Dairy',mgr:'u0'},{id:'s2',name:'Grocery',mgr:'u0'},{id:'s3',name:'Bakery',mgr:'u0'}];
+ const users=[{id:'u0',name:'Maya Manager',login:'admin',pw:'admin123',role:'admin',sec:[]},{id:'u1',name:'Sam Lee',login:'sam',pw:'sam123',role:'employee',sec:['s1']},{id:'u2',name:'Priya Shah',login:'priya',pw:'priya123',role:'employee',sec:['s2','s3']}];
+ const names=['Whole Milk 1L','Greek Yogurt','Cheddar Block','Salted Butter','Fresh Cream','Pasta 500g','Tomato Sauce','Breakfast Cereal','Canned Beans','Orange Juice','Sourdough Loaf','Butter Croissants','Blueberry Muffins','Bagels 6pk','Cinnamon Rolls'];
+ const exp=[-2,3,25,14,0,180,45,6,365,-1,1,2,5,12,29];
+ const products=names.map((n,i)=>{const s=sections[i/5|0];return{code:String(8900000000001+i),name:n,cat:s.name,sec:s.id,th:7}});
+ const batches=products.map((p,i)=>({id:'b'+i,code:p.code,exp:day(exp[i]),qty:4+i%5*3,removed:false,by:'',at:i%4==0?new Date().toISOString():''}));
+ batches.push({id:'b15',code:products[0].code,exp:day(9),qty:12,removed:false,by:'',at:''});
+ const tasks=[{id:'t1',sec:'s2',emp:'u2',due:day(-1),total:5,done:2},{id:'t2',sec:'s3',emp:'u2',due:day(-2),total:5,done:0},{id:'t3',sec:'s1',emp:'u1',due:day(-1),total:6,done:6}];
+ return{sections,users,products,batches,tasks,logs:[]};
+}
+const plan=p=>p.plan||[[15,200],[10,150],[5,100]];
+const due=b=>{const d=left(b.exp);if(d<=0||b.removed)return;const s=plan(P(b.code)).filter(x=>d<=x[0]).sort((x,y)=>x[0]-y[0])[0];return s&&!(b.stage<=s[0])?s:null};
+let db,me,tab,F={sec:'',emp:'',date:''},cam,dl;
+try{db=JSON.parse(localStorage.shelf)}catch(e){}
+db=db||seed();
+const P=c=>db.products.find(p=>p.code===c),S=i=>db.sections.find(s=>s.id===i)?.name||'?',U=i=>db.users.find(u=>u.id===i)?.name||'Unassigned';
+const live=sec=>db.batches.filter(b=>!b.removed&&P(b.code).sec===sec);
+const state=b=>b.removed?'removed':left(b.exp)<=0?'expired':left(b.exp)<=P(b.code).th?'near_expiry':'active';
+const cls=b=>({expired:'r',near_expiry:'a'}[state(b)]||'g');
+const checked=b=>b.at&&new Date(b.at).toLocaleDateString('en-CA')===day();
+const tstat=t=>t.done>=t.total?'completed':t.due<day()?'overdue':t.done?'in_progress':'pending';
+function save(){
+ db.sections.forEach(s=>{let t=db.tasks.find(t=>t.sec===s.id&&t.due===day());if(!t)db.tasks.push(t={id:uid(),sec:s.id,due:day()});
+  const l=live(s.id);t.total=l.length;t.done=l.filter(checked).length;t.emp=db.users.find(u=>u.sec.includes(s.id))?.id||''});
+ try{localStorage.shelf=JSON.stringify(db)}catch(e){alertBox('This browser could not save your change.')}
+}
+const log=(action,code,sec)=>db.logs.unshift({who:me.name,action,code,sec,at:new Date().toISOString(),queued:!navigator.onLine});
+const btn=(a,t,v='',c='')=>`<button class="${c}" data-a="${a}" data-v="${E(v)}">${t}</button>`;
+const opts=(list,sel,all)=>(all?`<option value="">${all}</option>`:'')+list.map(x=>`<option value="${x.id}" ${x.id===sel?'selected':''}>${E(x.name)}</option>`).join('');
+function bcard(b,actions){const p=P(b.code),d=left(b.exp);if(b.removed)return `<div class="card"><b>${E(p.name)}</b><br><span class="tag" style="background:#56667a">Out of stock</span> ${b.reason||'Removed'}, ${b.qty} units<br><small>${S(p.sec)}, expiry ${b.exp}</small></div>`;return `<div class="card ${cls(b)}"><b>${E(p.name)}</b><br><span class="tag ${cls(b)}">${d<0?'Expired '+-d+'d ago':d?d+' days left':'Expires today'}</span> ${b.exp}, qty ${b.qty}<br><small>${S(p.sec)}, ${p.code}${checked(b)?', checked today':''}${b.rec?', received '+b.rec:''}</small>${b.price!=null?`<br><b>Marked down to ${b.price}</b>`:''}${due(b)?`<br><span class="tag a">Markdown due: ${due(b)[1]}</span>`:''}${actions?`<div class="row">${btn('remove','Mark removed',b.id)}${d>0?btn('disc','Mark discounted',b.id,'p'):''}</div>`:''}</div>`}
+const outList=ids=>{const l=db.batches.filter(b=>b.removed&&ids.includes(P(b.code).sec));return l.length?'<h2>Out of stock</h2>'+l.map(b=>bcard(b)).join(''):''};
+function render(){
+ const app=$('#app');
+ if(!me){app.innerHTML=`<h1>ShelfDate</h1><p>Sign in to check your shelves.</p><input id="lg" placeholder="Email or employee ID"><input id="pw" type="password" placeholder="Password">${btn('login','Sign in','','p')}<p id="err" role="alert"></p><p><small>Or tap a demo account:</small></p><div class="row">${btn('demo','Admin','admin')}${btn('demo','Sam','sam')}${btn('demo','Priya','priya')}</div>`;return}
+ const q=db.logs.filter(l=>l.queued).length,admin=me.role==='admin';
+ const tabs=admin?['Overview','Pendency','Timeline','Audit','Settings']:['Today','Urgent'];
+ const urgent=db.batches.filter(b=>!b.removed&&me.sec.includes(P(b.code).sec)&&(left(b.exp)<=7||due(b))).sort((a,b)=>a.exp.localeCompare(b.exp));
+ let h=`<div class="row"><h2>${E(me.name)}</h2><button data-a="out" style="flex:none">Sign out</button></div>${navigator.onLine?'':'<div class="card a">Offline. Changes are saved on this device.</div>'}${q?`<small>${q} changes queued</small>`:''}<nav>${tabs.map(t=>btn('tab',t+(t==='Urgent'?` <span class="tag r">${urgent.length}</span>`:''),t,t===tab?'on':'')).join('')}</nav>`;
+ if(tab==='Today'){const l=me.sec.flatMap(live),n=l.filter(checked).length;
+  h+=`<h2>${n}/${l.length} batches checked</h2><progress value="${n}" max="${l.length||1}"></progress>`+me.sec.map(s=>`<h2>${E(S(s))}</h2>`+live(s).sort((a,b)=>!!checked(a)-!!checked(b)||a.exp.localeCompare(b.exp)).map(b=>`<div data-a="open" data-v="${b.code}">${bcard(b)}</div>`).join('')).join('')+outList(me.sec)+btn('scan','Scan barcode','','p fab')}
+ if(tab==='Urgent')h+=urgent.map(b=>bcard(b,1)).join('')||'<p>Nothing expiring soon and no markdowns due.</p>';
+ if(tab==='Overview')h+='<div class="grid">'+db.sections.map(s=>{const l=live(s.id),x=l.filter(b=>state(b)==='expired').length,n=l.filter(b=>state(b)==='near_expiry').length,T=db.tasks.filter(t=>t.sec===s.id),c=x||T.some(t=>tstat(t)==='overdue')?'r':T.some(t=>tstat(t)!=='completed')?'a':'g';
+  return `<div class="card ${c}"><h2>${E(s.name)}</h2><span class="tag ${c}">${{r:'Needs action',a:'Pending checks',g:'On track'}[c]}</span><p>${l.length} batches on shelf<br>${n} near expiry<br>${x} expired</p><small>Manager: ${E(U(s.mgr))}</small></div>`}).join('')+'</div>';
+ if(tab==='Pendency'){h+=`<div class="row"><select data-f="sec">${opts(db.sections,F.sec,'All sections')}</select><select data-f="emp">${opts(db.users.filter(u=>u.role!=='admin'),F.emp,'All employees')}</select><input type="date" data-f="date" value="${F.date}" aria-label="Due date"></div>`;
+  h+=db.tasks.filter(t=>tstat(t)!=='completed'&&(!F.sec||t.sec===F.sec)&&(!F.emp||db.users.find(u=>u.id===F.emp)?.sec.includes(t.sec))&&(!F.date||t.due===F.date)).sort((a,b)=>a.due.localeCompare(b.due)).map(t=>{const c=tstat(t)==='overdue'?'r':'a';return `<div class="card ${c}"><b>${E(S(t.sec))}</b> <span class="tag ${c}">${tstat(t).replace('_',' ')}</span><br>${E(U(t.emp))}, due ${t.due}<br>${t.done}/${t.total} checked<progress value="${t.done}" max="${t.total}"></progress></div>`}).join('')||'<p>No incomplete checks match.</p>'}
+ if(tab==='Timeline'){h+=`<div class="row"><select data-f="sec">${opts(db.sections,F.sec,'All sections')}</select>${btn('csv','Export CSV')}</div>`;
+  const l=db.batches.filter(b=>!b.removed&&(!F.sec||P(b.code).sec===F.sec)).sort((a,b)=>a.exp.localeCompare(b.exp));
+  h+=[['Expired today or earlier',-1e9,0],['Expiring in 7 days',1,7],['Expiring in 8 to 30 days',8,30]].map(([t,a,z])=>`<h2>${t}</h2>`+(l.filter(b=>left(b.exp)>=a&&left(b.exp)<=z).map(b=>bcard(b)).join('')||'<small>None</small>')).join('')}
+ if(tab==='Timeline')h+=outList(F.sec?[F.sec]:db.sections.map(s=>s.id));
+ if(tab==='Audit')h+=db.logs.map(l=>`<div class="card"><b>${E(l.who)}</b> ${E(l.action)}: ${E(P(l.code)?.name||l.code)}<br><small>${E(S(l.sec))}, ${new Date(l.at).toLocaleString()}</small></div>`).join('')||'<p>No activity yet. Employee scans and removals appear here.</p>';
+ if(tab==='Settings')h+=`<div class="card"><h2>New section</h2><input id="sn" placeholder="Section name">${btn('addS','Add section','','p')}</div><div class="card"><h2>New employee</h2><input id="en" placeholder="Name"><input id="el" placeholder="Email or employee ID"><input id="ep" type="password" placeholder="Password">${btn('addU','Register employee','','p')}</div><div class="card"><h2>Section assignments</h2>${db.users.filter(u=>u.role!=='admin').map(u=>`<p><b>${E(u.name)}</b></p><div class="row">${db.sections.map(s=>btn('assign',(u.sec.includes(s.id)?'✓ ':'')+E(s.name),u.id+'|'+s.id,u.sec.includes(s.id)?'p':'')).join('')}</div>`).join('')}</div><div class="card"><h2>Markdown plan</h2><small>Set the price at each number of days before expiry.</small><select id="pp">${db.products.map(p=>`<option value="${p.code}">${E(p.name)}</option>`).join('')}</select>${[[15,200],[10,150],[5,100]].map(([d,v],i)=>`<div class="row"><label>Days before<input type="number" id="d${i}" value="${d}"></label><label>Price<input type="number" id="v${i}" value="${v}"></label></div>`).join('')}${btn('saveP','Save plan','','p')}</div>${btn('reset','Reset demo data')}`;
+ app.innerHTML=h;
+}
+function modal(h){$('#box').innerHTML=h+btn('close','Close');$('#modal').style.display='flex'}
+function alertBox(m){modal(`<p>${E(m)}</p>`)}
+async function close(){$('#modal').style.display='none';if(cam){const c=cam;cam=null;try{await c.stop()}catch(e){}}}
+async function scan(){
+ modal(`<h2>Scan barcode</h2><div id="reader"></div><p id="msg"><small>Point the camera at the barcode, or type it below.</small></p><input id="code" inputmode="numeric" placeholder="Barcode, e.g. 8900000000001">${btn('manual','Find product','','p')}`);
+ try{const c=new Html5Qrcode('reader');await c.start({facingMode:'environment'},{fps:10,qrbox:{width:250,height:130}},code=>{close();open_(code)});
+  if($('#reader'))cam=c;else c.stop()}catch(e){if($('#msg'))$('#msg').textContent='Camera unavailable here. Type the barcode instead.'}
+}
+function open_(code){
+ const p=P(code);
+ if(!p){if(!code)return alertBox('Enter a barcode first.');return modal(`<h2>New product</h2><p>Barcode ${E(code)} isn't in the catalog yet.</p><input id="pn" placeholder="Product name"><label>Section<select id="ps">${opts(db.sections.filter(s=>me.sec.includes(s.id)))}</select></label>${btn('newP','Add product',code,'p')}`)}
+ if(!me.sec.includes(p.sec))return alertBox('This product belongs to a section you are not assigned to.');
+ log('looked up',code,p.sec);save();render();
+ modal(`<h2>${E(p.name)}</h2>`+db.batches.filter(b=>b.code===code&&!b.removed).map(b=>bcard(b)+btn('confirm','Confirm this batch',b.id,'p')).join('')+`<div class="card"><h2>+ Add new batch</h2><label>Expiry date<input type="date" id="nd"></label><div class="row">${[3,7,14,30].map(n=>btn('quick','+'+n+'d',n)).join('')}</div><label>Quantity<input type="number" id="nq" min="1" value="1"></label>${btn('addNext','Save and scan next',code,'p')} ${btn('addMore','Save and add another date',code)}</div>`);
+}
+const A={
+ login(){const u=db.users.find(u=>u.login===V('#lg').toLowerCase()&&u.pw===V('#pw'));if(!u)return $('#err').textContent='Wrong ID or password.';me=u;tab=u.role==='admin'?'Overview':'Today';F={sec:'',emp:'',date:''}},
+ newP(code){const name=V('#pn'),sec=$('#ps').value;if(!name||!sec||P(code))return $('#pn').focus();db.products.push({code,name,cat:S(sec),sec,th:7});log('added new product',code,sec);save();open_(code)},
+ demo(v){me=db.users.find(u=>u.login===v);tab=me.role==='admin'?'Overview':'Today';F={sec:'',emp:'',date:''}},
+ out(){me=null},tab(v){tab=v;F.sec=''},scan,close,
+ manual(){const c=V('#code');close();open_(c)},open:open_,
+ quick(v){$('#nd').value=day(+v)},
+ confirm(v){const b=db.batches.find(b=>b.id===v);b.by=me.id;b.at=new Date().toISOString();log('confirmed batch '+b.exp,b.code,P(b.code).sec);save();close()},
+ add(code){const exp=V('#nd'),qty=+V('#nq');if(!exp||!(qty>0)){$('#nd').focus();return false}let b=db.batches.find(b=>b.code===code&&b.exp===exp&&!b.removed&&b.price==null);if(b)b.qty+=qty;else db.batches.push(b={id:uid(),code,exp,qty,removed:false});Object.assign(b,{rec:day(),by:me.id,at:new Date().toISOString()});log(`received ${qty}, expiry ${exp}`,code,P(code).sec);save();return true},
+ addNext(c){if(A.add(c)){close();scan()}},addMore(c){if(A.add(c))open_(c)},
+ remove(v){const b=db.batches.find(b=>b.id===v);modal(`<h2>Why are you removing it?</h2><p>${E(P(b.code).name)}, expiry ${b.exp}, qty ${b.qty}</p><div class="row">${btn('sold','Sold',v,'p')}${btn('dumped','Dumped',v,'p')}</div>`)},
+ sold(v){A.gone(v,'Sold')},dumped(v){A.gone(v,'Dumped')},
+ gone(v,reason){const b=db.batches.find(b=>b.id===v);Object.assign(b,{removed:true,reason,by:me.id});log(`removed as ${reason.toLowerCase()}, ${b.qty} units, expiry ${b.exp}`,b.code,P(b.code).sec);save();close()},
+ disc(v){const b=db.batches.find(b=>b.id===v),s=due(b);modal(`<h2>${E(P(b.code).name)}</h2><p>Expires ${b.exp}, ${left(b.exp)} days left${b.price!=null?', now '+b.price:''}</p><label>New price<input type="number" id="np" min="1" value="${s?s[1]:''}"></label><label>Units left on shelf<input type="number" id="nu" min="1" value="${b.qty}"></label>${btn('saveD','Save markdown',v,'p')}`)},
+ saveD(v){const b=db.batches.find(b=>b.id===v),price=+V('#np'),qty=+V('#nu');if(!(price>0)||!(qty>0))return $('#np').focus();const s=due(b);Object.assign(b,{price,qty,by:me.id,at:new Date().toISOString()});if(s)b.stage=s[0];log(`marked down to ${price}, ${qty} units, expiry ${b.exp}`,b.code,P(b.code).sec);save();close()},
+ saveP(){const p=P(V('#pp')),n=[0,1,2].map(i=>[+V('#d'+i),+V('#v'+i)]);if(n.some(x=>!(x[0]>0&&x[1]>0)))return alertBox('Enter days and prices above zero.');p.plan=n;save();alertBox('Plan saved for '+p.name+'.')},
+ addS(){const n=V('#sn');if(n){db.sections.push({id:uid(),name:n,mgr:me.id});save()}},
+ addU(){const name=V('#en'),login=V('#el').toLowerCase(),pw=$('#ep').value;if(!name||!login||!pw||db.users.some(u=>u.login===login))return alertBox('Fill in all fields with an unused ID.');db.users.push({id:uid(),name,login,pw,role:'employee',sec:[]});save()},
+ assign(v){const[u,s]=v.split('|'),x=db.users.find(a=>a.id===u);x.sec=x.sec.includes(s)?x.sec.filter(i=>i!==s):[...x.sec,s];save()},
+ imp(){let ok=0,bad=0;V('#ct').split(/\r?\n/).filter(Boolean).forEach(line=>{const[code,name,cat,sn,th]=line.split(',').map(x=>x.trim().replace(/^"|"$/g,''));if(code?.toLowerCase()==='barcode')return;const s=db.sections.find(s=>s.name.toLowerCase()===sn?.toLowerCase());if(!code||!name||!s||P(code))return bad++;db.products.push({code,name,cat,sec:s.id,th:+th||7});ok++});save();alertBox(`Imported ${ok}, skipped ${bad}.`)},
+ async csv(){const c=x=>'"'+String(x).replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';const data=[['Product','Barcode','Section','Expiry','Qty','Status','Markdown price'],...db.batches.filter(b=>(b.removed||left(b.exp)<=30)&&(!F.sec||P(b.code).sec===F.sec)).map(b=>[P(b.code).name,b.code,S(P(b.code).sec),b.exp,b.qty,b.removed?'out of stock ('+(b.reason||'removed')+')':state(b),b.price??''])].map(r=>r.map(c).join(',')).join('\n');
+  try{if(!dl)throw 0;await dl.save({filename:'expiry-timeline.csv',data})}catch(e){modal(`<p>Copy the CSV below.</p><textarea rows="10">${E(data)}</textarea>`)}},
+ reset(){db=seed();me=null;save()}
+};
+document.addEventListener('click',e=>{const t=e.target.closest('[data-a]');if(!t)return;const a=t.dataset.a;A[a](t.dataset.v);if(!['quick','login','scan','open','manual','close','csv'].includes(a)||a==='login'&&me)render()});
+document.addEventListener('change',async e=>{const t=e.target;if(t.dataset.f){F[t.dataset.f]=t.value;render()}if(t.id==='file'&&t.files[0])$('#ct').value=await t.files[0].text()});
+addEventListener('online',()=>{db.logs.forEach(l=>l.queued=false);save();render()});addEventListener('offline',render);
+save();render();
+window.claude?.use('downloads').then(d=>dl=d);
+</script></body></html>
